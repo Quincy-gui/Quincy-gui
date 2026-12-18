@@ -1,0 +1,13 @@
+# Publish only this workbench's source files and documentation.
+*
+!/.gitignore
+!/README.md
+!/start-longreport.ps1
+!/longreport/
+!/longreport/*.py
+!/longreport/app.js
+!/longreport/index.html
+!/longreport/style.css
+!/longreport/requirements.txt
+!/longreport/tests/
+!/longreport/tests/test_*.py
