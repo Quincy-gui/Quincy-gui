@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+  <title>研序 · 长报告工作台</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="brand">
+        <svg width="32" height="34" viewBox="0 0 36 38" aria-hidden="true">
+          <rect x="1" y="2" width="34" height="34" rx="10" fill="#245ac7"/>
+          <path d="M9 12h18M9 19h12M9 26h7" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>
+          <circle cx="26" cy="25" r="3.6" fill="#72efcf"/>
+        </svg>研序
+      </div>
+      <span class="product">长报告工作台</span>
+      <span class="tag">本机试用</span>
+      <button class="plain push" id="layout">版式核对</button>
+      <button class="plain" id="switch" hidden>切换报告</button>
+    </header>
+    <main>
+      <div id="home" class="split" hidden>
+        <aside>
+          <h2>本机报告</h2>
+          <div id="projects" class="scroll"></div>
+        </aside>
+        <section class="setup scroll">
+          <form id="create">
+            <h1>新建报告</h1>
+            <p>用历史 Word 保留样式和章节，从本次项目资料中查找数据与配图。</p>
+            <div class="fields">
+              <label>实验室
+                <select id="lab"><option>MS</option><option>DMPK</option></select>
+              </label>
+              <label>报告名称
+                <input id="name" type="text" autocomplete="off" maxlength="80" placeholder="填写课题或报告名称" required>
+              </label>
+            </div>
+            <label class="drop">
+              <strong>参考报告</strong>
+              <span>选择一份 .docx 文件，作为排版和内容比对依据。</span>
+              <input id="template" type="file" accept=".docx" required>
+            </label>
+            <label class="drop">
+              <strong>本次项目资料</strong>
+              <span>可多选 .docx、.xlsx、.pptx、.pdf，也可创建后补充。</span>
+              <input id="sources" type="file" accept=".docx,.xlsx,.pptx,.pdf" multiple>
+            </label>
+            <div class="line">
+              <span class="muted">盲测时请将本次人工终稿留给同事独立核对。</span>
+              <button class="primary push" type="submit">导入并查看章节</button>
+            </div>
+          </form>
+        </section>
+      </div>
+      <div id="work" hidden>
+        <section id="toolbar" class="line">
+          <span id="tag" class="tag"></span>
+          <h1 id="title"></h1>
+          <div class="line push">
+            <button id="files"></button>
+            <button id="generate" class="primary"></button>
+            <button id="export">导出 Word</button>
+          </div>
+        </section>
+        <div class="split">
+          <aside>
+            <div id="stats"></div>
+            <div class="line filter">
+              <input type="search" id="find" aria-label="查询章节名称或序号" placeholder="查找章节">
+              <select id="status" aria-label="章节状态">
+                <option value="all">全部</option>
+                <option value="pending">待生成</option>
+                <option value="draft">待审批</option>
+                <option value="flags">有提示</option>
+                <option value="approved">已批准</option>
+              </select>
+            </div>
+            <nav id="chapters" aria-label="章节目录" class="scroll"></nav>
+          </aside>
+          <section class="desk">
+            <div id="chapterHead"></div>
+            <div id="paper" class="scroll"></div>
+            <footer class="line">
+              <button id="prev">上一章</button>
+              <button id="next">下一章</button>
+              <small id="saved"></small>
+              <button class="primary push" id="approve">审批本章</button>
+            </footer>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+  <div id="progress" role="status" hidden>
+    <span></span><button id="pause" hidden>本章后暂停</button>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialogTitle">
+    <div class="line dialogHead">
+      <h2 id="dialogTitle"></h2>
+      <button class="plain push" type="button" id="close" aria-label="关闭">×</button>
+    </div>
+    <div id="content" class="scroll"></div>
+    <div id="actions" class="line"></div>
+    <div role="alert" class="error" hidden></div>
+  </dialog>
+  <dialog id="viewer" aria-label="查看原图">
+    <div class="line"><span>点击图片切换原始尺寸</span><button class="push">关闭</button></div>
+    <div class="scroll"><img alt="查看原始图片"></div>
+  </dialog>
+  <button id="notice" role="alert" hidden></button>
+</body>
+</html>
