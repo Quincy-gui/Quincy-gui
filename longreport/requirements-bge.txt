@@ -1,0 +1,3 @@
+# Optional manual text retrieval. Use the torch build for the selected CPU or CUDA device.
+torch==2.12.1
+transformers==5.13.0

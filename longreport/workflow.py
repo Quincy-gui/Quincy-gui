@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
 
-from . import docx_engine, local_model, matching, sources
+from . import docx_engine, local_model, matching, ocr, sources
 
 
 def dumps(obj):
@@ -143,7 +143,6 @@ def job(db, jid):
         result['sources'].append(source)
     if result['sources']:
         result['warnings'].extend(index(db, jid).warnings())
-    result['model'] = local_model.configured()
     return result
 
 
@@ -176,7 +175,7 @@ def persist(db, jid, data, action, detail=None):
     log(db, jid, action, cid, data['seq'], detail)
 
 
-def generate(db, jid, cid, model=False):
+def generate(db, jid, cid, llm=None):
     data = chapter(db, jid, cid)
     if data['state'] == 'approved':
         raise ValueError('该章节已批准，请先修改并保存后再重新生成。')
@@ -184,13 +183,13 @@ def generate(db, jid, cid, model=False):
     if not evidence.items:
         raise ValueError('请先添加本项目的资料。')
     data.update(state='draft', flags=matching.generate(data['blocks'], evidence))
-    if model:
-        local_model.suggest(data, evidence)
-    persist(db, jid, data, 'chapter.generate', {'model': model, 'flagCount': len(data['flags'])})
+    if llm is not None:
+        local_model.suggest(data, evidence, llm)
+    persist(db, jid, data, 'chapter.generate', {'model': llm is not None, 'flagCount': len(data['flags'])})
     return view(data, evidence)
 
 
-def revise(b, patch, evidence):
+def revise(b, patch, evidence, db, jid):
     mode = patch.get('mode')
     source, reason, value = (patch.get(k, '') for k in ('source', 'reason', 'value'))
     if not all(isinstance(v, str) for v in (source, reason, value)):
@@ -203,7 +202,13 @@ def revise(b, patch, evidence):
     if mode == 'edit':
         if source:
             item = required(evidence.items.get(source))
-            if item['kind'] != b['kind']:
+            if b['kind'] == 'text' and item['kind'] == 'image':
+                if b['lockedConflict'] or not reason:
+                    raise ValueError('OCR 结果不能解除冲突，使用时须填写人工核对说明。')
+                if not db.execute("SELECT 1 FROM events WHERE job=? AND action='ocr.read' AND detail=?",
+                                  (jid, dumps(source))).fetchone():
+                    raise ValueError('请先识别并核对所选图片。')
+            elif item['kind'] != b['kind']:
                 raise ValueError('来源类型不匹配。')
         if b['kind'] == 'image':
             if not source:
@@ -234,7 +239,7 @@ def save(db, jid, cid, request):
     blocks = {b['id']: b for b in data['blocks']}
     evidence = index(db, jid)
     for patch in patches:
-        revise(required(blocks.get(patch['id'])), patch, evidence)
+        revise(required(blocks.get(patch['id'])), patch, evidence, db, jid)
     approve = request.get('approve') is True
     if approve and any(b['mode'] in ('missing', 'conflict') for b in data['blocks']):
         raise ValueError('本章仍有缺项或冲突，请逐项核对。')
@@ -271,6 +276,15 @@ def asset(db, jid, item):
         raise ValueError('请选择图像证据。')
     file = input_bytes(db, jid, item['digestFile'])
     return sources.read_image(item['name'], file, item['asset'])
+
+
+def recognize(db, jid, source, options):
+    if not options['enabled']:
+        raise ValueError('未启用本机 OCR。')
+    item = required(index(db, jid).items.get(source))
+    text = ocr.recognize(asset(db, jid, item), options)
+    log(db, jid, 'ocr.read', detail=source)
+    return {'text': text}
 
 
 def export(db, jid, draft):

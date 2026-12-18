@@ -1,11 +1,10 @@
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from longreport import workflow as flow, local_model, matching
-from longreport.tests.test_docx import sample, blocks
+from longreport.tests.test_docx import sample, blocks, PIC
 
 
 def word(*lines):
@@ -95,23 +94,21 @@ class Workflow(unittest.TestCase):
     def test_model_scoped_to_eligible_candidates(self):
         self.add('Code: A','Cmax = 12 ng/mL', 'Batch was checked')
         sent = []
-        def fake(payload):
+        def fake(payload, options):
             sent.append(payload)
             task, = payload['slots'].values()
             return {next(iter(payload['slots'])): next(iter(task['options']))}
-        with patch.dict(os.environ, LONGREPORT_MODEL='test', LONGREPORT_LOCAL_URL='http://127.0.0.1:9999/v1'):
-            with patch.object(local_model,'request',side_effect=fake), self.db:
-                c = flow.generate(self.db, self.job, 1, model=True)
-            self.assertNotIn('OLD', str(sent))
-            self.assertEqual(c['blocks'][2]['value'], 'Batch was checked')
-            with patch.object(local_model,'request',return_value={'made-up': 'not-an-id'}), self.db:
-                c = flow.generate(self.db, self.job, 1, model=True)
-            self.assertEqual(c['blocks'][2]['mode'], 'missing')
-            with patch.object(local_model,'request',side_effect=TimeoutError()), self.db:
-                c = flow.generate(self.db, self.job, 1, model=True)
-            self.assertIn('本机模型',c['flags'][-1])
-            os.environ['LONGREPORT_LOCAL_URL']='https://example.invalid/v1'
-            self.assertFalse(local_model.configured())
+        llm = dict(enabled=True)
+        with patch.object(local_model,'request',side_effect=fake), self.db:
+            c = flow.generate(self.db, self.job, 1, llm)
+        self.assertNotIn('OLD', str(sent))
+        self.assertEqual(c['blocks'][2]['value'], 'Batch was checked')
+        with patch.object(local_model,'request',return_value={'made-up': 'not-an-id'}), self.db:
+            c = flow.generate(self.db, self.job, 1, llm)
+        self.assertEqual(c['blocks'][2]['mode'], 'missing')
+        with patch.object(local_model,'request',side_effect=TimeoutError()), self.db:
+            c = flow.generate(self.db, self.job, 1, llm)
+        self.assertIn('模型网关',c['flags'][-1])
 
     def test_unit_and_interval_are_not_interchangeable(self):
         checks=matching.Index([])
@@ -120,3 +117,26 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(checks.warnings()),2)
         self.add('Code: X', 'Cmax = BLQ', 'Batch: green')
         self.assertEqual(self.run_first()['blocks'][1]['mode'], 'conflict')
+
+    def test_ocr_requires_review_and_cannot_clear_conflicts(self):
+        self.add('Code: A', 'Cmax = 1 μg/mL')
+        with self.db:
+            flow.add_source(self.db, self.job, 'image.docx', sample(f'<w:p>{PIC}</w:p>'))
+        data = self.run_first()
+        image = flow.search(flow.index(self.db, self.job), 'image', '', 0)['items'][0]['id']
+        before = data['blocks'][2]
+        with self.assertRaises(ValueError):
+            self.change(data, 2, 'edit', source=image, reason='review', value='A')
+        with patch.object(flow.ocr, 'recognize', return_value='B'), self.db:
+            with self.assertRaises(ValueError):
+                flow.recognize(self.db, self.job, image, {'enabled':False})
+            result = flow.recognize(self.db, self.job, image, {'enabled':True})
+        self.assertEqual(result, {'text':'B'})
+        self.assertEqual(flow.chapter(self.db,self.job,1)['blocks'][2]['mode'], before['mode'])
+        with self.assertRaises(ValueError):
+            self.change(data, 2, 'edit', source=image, reason='', value='B')
+        with self.assertRaises(ValueError):
+            self.change(data, 1, 'edit', source=image, reason='review', value='B')
+        updated = self.change(data, 2, 'edit', source=image, reason='checked', value='B1')
+        self.assertEqual(updated['blocks'][2]['value'], 'B1')
+        self.assertEqual(updated['blocks'][2]['evidence']['kind'], 'image')

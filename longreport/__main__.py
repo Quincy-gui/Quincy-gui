@@ -1,22 +1,40 @@
 """Run from the project root with python -m longreport."""
+import argparse
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
 import json
 import logging
-import os
 from pathlib import Path
 import re
 import sqlite3
 from urllib.parse import parse_qsl
 
-from . import compare_layout, docx_engine, local_model, sources, workflow as flow
+from . import compare_layout, config, docx_engine, sources, workflow as flow
 from pypdfium2 import PdfiumError
 
 HERE = Path(__file__).resolve().parent
 FILES = {'/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
          '/app.js': ('app.js', 'text/javascript')}
 DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-API = re.compile(r'/api/jobs/([0-9a-f]{32})(?:/(sources|search|export|original|assets/[\da-f]+-\d+|chapters/\d+(?:/generate)?))?')
+API = re.compile(r'/api/jobs/([0-9a-f]{32})(?:/(sources|search|ocr|export|original|assets/[\da-f]+-\d+|chapters/\d+(?:/generate)?))?')
+
+
+def search(evidence, query, settings):
+    kind, q = query['kind'], query.get('q', '').strip()
+    offset = max(0, int(query.get('offset', '0')))
+    if kind == 'text' and q and query.get('semantic') == '1':
+        if not (settings['embedding']['enabled'] or settings['reranker']['enabled']):
+            raise ValueError('请先配置本地检索模型。')
+        try:
+            from . import retrieval
+            return retrieval.search(evidence, q, offset, settings['embedding'], settings['reranker'])
+        except (RuntimeError, ImportError, OSError, ValueError) as exc:
+            logging.warning('retrieval unavailable %s', type(exc).__name__)
+            results = flow.search(evidence, kind, q, offset)
+            results['warning'] = '本地检索模型不可用，已改用关键词查找。请核对依赖、模型路径和运行设备。'
+            return results
+    return flow.search(evidence, kind, q, offset)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -63,6 +81,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_api(self, db, path, query):
         post = self.command == 'POST'
+        settings = self.server.settings
         if post and path == '/api/layout':
             split = int(query['split'])
             pair = self.body(True, limit=256)
@@ -76,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/jobs':
             if post:
                 return flow.create(db, query['name'], query['lab'], query['file'], self.body(True))
-            return dict(jobs=flow.summaries(db), model=local_model.configured())
+            return dict(jobs=flow.summaries(db), features=config.features(settings))
         match = API.fullmatch(path)
         if not match:
             raise ValueError('未找到接口。')
@@ -89,18 +108,20 @@ class Handler(BaseHTTPRequestHandler):
             return flow.job(db, jid)
         if post and op == 'export':
             return flow.export(db, jid, self.body().get('draft') is True)
+        if post and op == 'ocr':
+            return flow.recognize(db, jid, self.body()['source'], settings['ocr'])
         if op and op.startswith('chapters/'):
             cid = int(op.split('/')[1])
             if post and op.endswith('generate'):
-                return flow.generate(db, jid, cid, self.body().get('model') is True)
+                llm = settings['llm'] if self.body().get('model') is True else None
+                return flow.generate(db, jid, cid, llm)
             if post:
                 return flow.save(db, jid, cid, self.body())
             return flow.view(flow.chapter(db, jid, cid), flow.index(db, jid))
         if not post and op == 'original':
             return docx_engine.read_image(flow.original(db, jid), query['block'])
         if not post and op == 'search':
-            return flow.search(flow.index(db, jid), query['kind'], query.get('q', ''),
-                               max(0, int(query.get('offset', '0'))))
+            return search(flow.index(db, jid), query, settings)
         if not post and op and op.startswith('assets/'):
             item = flow.required(flow.index(db, jid).items.get(op.split('/')[1]))
             return flow.asset(db, jid, item)
@@ -137,11 +158,27 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    db_path = Path(os.getenv('LONGREPORT_DB', HERE.parent / 'runtime' / 'longreport' / 'reports.sqlite3')).resolve()
+    parser = argparse.ArgumentParser(description='长报告工作台')
+    parser.add_argument('--check-config', action='store_true', help='仅检查配置格式与本机路径，不请求网关')
+    args = parser.parse_args()
+    try:
+        settings = config.load()
+    except ValueError as exc:
+        parser.error(f'config.local.json 配置无效。{exc}')
+    port = settings['server']['port']
+    db_path = settings['database']['path']
+    enabled = [k for k, v in config.features(settings).items() if v]
+    print(f'配置已读取，端口 {port}。启用项 {"、".join(enabled) or "无"}。未发起模型请求。')
+    if args.check_config:
+        if ('embedding' in enabled or 'reranker' in enabled) and any(
+                find_spec(p) is None for p in ('torch', 'transformers')):
+            parser.error('启用本地检索时，请先在当前解释器安装 longreport/requirements-bge.txt 中的依赖。')
+        return
     flow.initialize(db_path)
     logging.basicConfig(filename=db_path.with_suffix('.log'), format='%(asctime)s %(levelname)s %(message)s')
-    with ThreadingHTTPServer(('127.0.0.1', int(os.getenv('LONGREPORT_PORT', '18088'))), Handler) as server:
+    with ThreadingHTTPServer(('127.0.0.1', port), Handler) as server:
         server.database = db_path
+        server.settings = settings
         print(f'http://127.0.0.1:{server.server_port}/', flush=True)
         server.serve_forever()
 

@@ -2,6 +2,8 @@
 *
 !/.gitignore
 !/README.md
+!/config.example.json
+/config.local.json
 !/start-longreport.ps1
 !/longreport/
 !/longreport/*.py
@@ -9,5 +11,6 @@
 !/longreport/index.html
 !/longreport/style.css
 !/longreport/requirements.txt
+!/longreport/requirements-bge.txt
 !/longreport/tests/
 !/longreport/tests/test_*.py

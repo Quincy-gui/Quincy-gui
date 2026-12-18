@@ -139,6 +139,13 @@ dialog::backdrop { background:#132b4559 }
 #differences > div { display:grid; grid-template-columns:6em 1fr; border-bottom:1px solid var(--line); padding:8px 0 }
 #close { padding:0 9px; font-size:24px; line-height:1 }
 #content { padding:16px 24px 22px }
+.feature { padding:11px 0; border-bottom:1px solid var(--line) }
+.feature small, #lookupHint { display:block }
+.feature .tag { flex-shrink:0 }
+#lookupMode { width:auto; margin-bottom:6px }
+#lookupHint { margin-bottom:8px }
+#ocrReview { padding:10px 14px; margin-top:10px; background:var(--canvas); border-radius:7px }
+#ocrReview .line { flex-wrap:wrap }
 .original { padding:12px; background:var(--canvas); margin-top:6px; max-height:24vh; overflow:auto }
 .file { padding:10px 0; border-bottom:1px solid var(--line); display:grid; gap:5px; font-size:13px }
 .file button { justify-self:start; min-height:30px }
@@ -177,7 +184,7 @@ dialog::backdrop { background:#132b4559 }
   .brand { font-size:18px; gap:5px }
   .product { margin:0; padding:0; border:none; font-size:15px }
   header .tag { display:none }
-  header button { padding-inline:5px }
+  header button { padding-inline:5px; font-size:13px }
   .split { display:flex; flex-direction:column }
   .setup { order:-1; overflow:visible }
   #home { overflow:auto }
@@ -205,6 +212,6 @@ dialog::backdrop { background:#132b4559 }
   footer { padding-block:8px; gap:5px }
   footer button { font-size:13px; padding-inline:8px }
 }
-@media(max-width:390px) {
+@media(max-width:450px) {
   header .product { display:none }
 }

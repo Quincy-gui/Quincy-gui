@@ -4,7 +4,7 @@
 
 ## 在 Windows 上启动
 
-在本分支的根目录打开 PowerShell。建议使用 64 位 Python 3.12。安装前确认依赖来源符合单位规定。已具备依赖时直接执行最后一行即可。脚本优先使用项目中的 `.venv`，也可以传入 `-Python` 指定解释器路径。
+在本分支的根目录打开 PowerShell。建议使用 64 位 Python 3.12。安装前确认依赖来源符合单位规定。已具备依赖时直接执行最后一行即可。启动脚本依次选择 `-Python` 指定的解释器、配置中的 `python_path`、项目 `.venv` 和系统 Python。
 
 ```powershell
 py -3.12 -m venv .venv
@@ -25,6 +25,50 @@ py -3.12 -m venv .venv
 ```
 
 在本机打开 [长报告工作台](http://127.0.0.1:18088/)。请保持窗口运行，按 Ctrl+C 停止。不要将此端口暴露给网络。
+
+## 只需维护根目录的 config.local.json
+
+不配置即可运行离线基础流程。首次启用可选功能时，在项目根目录运行以下命令。已有本地配置时将保留原文件。只编辑 `config.local.json`，请勿将密钥填写在公开的 `config.example.json` 或启动脚本里。
+
+```powershell
+if (!(Test-Path -LiteralPath .\config.local.json)) {
+    Copy-Item -LiteralPath .\config.example.json -Destination .\config.local.json
+}
+notepad .\config.local.json
+```
+
+保存为 UTF-8 JSON。Windows 路径建议用正斜杠，如 `D:/models/bge-m3`。路径可按项目根目录填写相对路径。只需启用要用的功能，未填写的字段采用示例默认值。
+
+| 字段 | 填写方法 |
+| --- | --- |
+| `python_path` | 可选。填 Python 可执行文件路径，如 `.venv/Scripts/python.exe`。仅 PowerShell 启动脚本使用 |
+| `server.port` | 本机服务端口，默认 18088。改动后使用控制台打印的地址 |
+| `database.path` | SQLite 文件路径，默认 `runtime/longreport/reports.sqlite3`。更换文件会切换可见报告，原数据不会自动搬迁 |
+| `llm` | 设 `enabled` 为 `true`，填写 `base_url`、`model` 和网关需要的 `api_key`。无鉴权时密钥留空 |
+| `embedding` | 填本地 BGE-M3 模型目录 `model_path`，选择 `cpu` 或 `cuda` 作为 `device`，再启用 |
+| `reranker` | 填本地 BGE-Reranker-Large 模型目录和设备。可与向量检索分开启用 |
+| `ocr` | 填本机 Tesseract 的 `executable` 路径和已安装语言包名 `language`，如 `chi_sim+eng` |
+
+保存后，在同一目录执行配置检查，再重新启动服务。它会检查配置类型、本机路径和可选检索依赖是否存在，不发模型请求，不检验网关鉴权、模型权重或 OCR 识别效果。页面「配置状态」仅显示四个开关。
+
+```powershell
+.\start-longreport.ps1 -CheckConfig
+.\start-longreport.ps1
+```
+
+旧版 `LONGREPORT_*` 环境变量已移除。若使用了自定义端口或数据库，请先将原值写入上表对应项。旧的 `llm.local.json` 属于其他工作台，本程序不会读取。修改配置后，停止原进程，重启并刷新页面。
+
+### 内网模型网关
+
+网关需提供 OpenAI 兼容的 Chat Completions 接口。示例根地址为 `https://model.intranet.example/v1`，请改成单位批准的内网地址。程序自动追加 `/chat/completions`。密钥只填实际值，程序自动添加 `Bearer` 前缀。`timeout_seconds` 单位为秒，可填 1 到 90。请优先使用 HTTPS，HTTP 会明文传输数据和密钥。只接受连接到回环地址、10/8、172.16/12、192.168/16 或 IPv6 私有地址 fc00::/7 的网关，不使用代理或跟随重定向。
+
+默认不会请求模型。只有在章节点击「模型辅助」并确认，且找到合适候选后才会发出一次请求。发送范围包括章名、字段名、候选编号和原文，每次最多 8 个字段，每项最多 3 条候选。请先确认单位允许传输这些内容。模型只可从候选中推荐原文，不能批准、解除冲突或自由填写数字。超时或返回不可用时保留规则结果供人工核对。
+
+### 本地语义检索与图片识字
+
+向量检索与重排另需安装 `longreport/requirements-bge.txt`，使用适配设备的 PyTorch 版本。可按前面的离线安装方式准备这些包，模型目录需放置完整的本地权重和分词器。首次点击「本地语义查找」才加载模型。关键词精确命中优先保留，模型最多处理 32 条候选，重排前 8 条。大项目按关键词预筛，可能漏掉无共同词的中英文结果。加载失败时仍可按关键词查找，语义推荐不会自动写入报告。
+
+图片识字要求已安装 Tesseract 及语言包。在文字核对弹窗选择「选图识字」，查找图片、核对识别结果、点击填入并填写处理说明。识别只在本机执行，结果不能直接解除冲突。手写数字、编号和中文均需回看原图。
 
 ## 用一套资料做盲测
 
@@ -58,11 +102,11 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -B -m longreport.compare_layout reference.pdf generated.pdf --out result.json
 ```
 
-## 数据留存与本机模型
+## 数据留存
 
 报告、历史参考稿、原始资料、选择的证据、修订及审批事件存储在 `runtime/longreport/reports.sqlite3`，未加密。服务错误分类记录在同目录日志。请使用受控的单机账户和目录，按本单位政策保管及清理。不得将运行目录、工作文档、截图、密钥或真实报告提交到代码仓库。仅打开可信来源的文档。
 
-默认没有模型请求。可选功能只允许回环地址，由使用单位自行确认模型服务离线且不会转发资料。启动前设置 `LONGREPORT_LOCAL_URL` 为 `http://127.0.0.1:端口/v1`，设置 `LONGREPORT_MODEL` 为本机 OpenAI 兼容模型名称。单章点击「本机模型辅助」时，仅为最多 8 个未匹配的字段提供每项最多 3 条原文候选和章名。模型只能推荐候选编号，无法批准、解决冲突或自由填写数字。无合适片段、超时或结果不可用时保留规则结果供人复核。
+仅为本机账户保留 `config.local.json` 的读取权限。密钥以明文存入此文件，前端只接收开关。切勿把这些配置、真实项目或报告文件放入公共仓库。
 
 ## 本地验证
 
