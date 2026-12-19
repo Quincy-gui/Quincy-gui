@@ -7,6 +7,8 @@ PAIR = re.compile(r'^([^:：=\n]{1,70}?)(\s*[:：=]\s*)(.*)$')
 SLOT = re.compile(r'\{\{([^{}\n]+)\}\}')
 NUMBER = re.compile(r"^[<>≤≥]?\s*[-+]?\d+(?:[.,]\d+)?(?:[Ee][-+]?\d+)?\s*([a-zA-Zµμ%°·/^\d²³-]+)$")
 FIELD = re.compile(r'^(Cmax|Tmax|AUC.*?|t1/2|CL|Vd)(?:\s*[（(]([^()（）]+)[)）])?$', re.I)
+PARAMETER_HEADER = re.compile(r'(?:AUC(?:[_-]?\(?0[-–~_](?:t|∞|inf|\d+h?)\)?|inf|last)?|t1/2)'
+                              r'(?:\s*\([a-zA-Zμ%°·*/^0-9-]+\))?', re.I)
 
 
 def key(text):
@@ -130,6 +132,8 @@ def prepare(chapters):
                 b['path'] = ['field', key(pair[1])]
                 b['expected'] = unit(pair[3])
                 checks.record(pair[1], pair[3])
+            elif b.get('row') == 1 and PARAMETER_HEADER.fullmatch(key(text)):
+                pass
             elif re.search(r'\d|\b(?:B[LQ]Q|ND|LLOQ)\b', text, re.I) and b['role'] not in ('caption', 'heading'):
                 b['path'] = []
             b.update(mode='missing' if 'path' in b else 'fixed', value='' if 'path' in b else text,

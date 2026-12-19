@@ -94,7 +94,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('核对失败，请确认两份 PDF 完整且未加密。') from None
         if path == '/api/jobs':
             if post:
-                return flow.create(db, query['name'], query['lab'], query['file'], self.body(True))
+                return flow.create(db, query['name'], query['lab'], query['file'], self.body(True),
+                                   topic=query.get('topic',''))
             return dict(jobs=flow.summaries(db), features=config.features(settings))
         match = API.fullmatch(path)
         if not match:
