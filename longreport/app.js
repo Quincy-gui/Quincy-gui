@@ -82,7 +82,11 @@ function closeDialog() {
 dialog.oncancel = event => { event.preventDefault(); closeDialog() }
 dialog.onclose = () => {
   unsaved = false
-  if ($('#layoutResult')) $('#content').replaceChildren()
+  if ($('#layoutResult') || $('#learnOverview') || $('#learnBase')) {
+    $('#content').replaceChildren()
+    $('#actions').replaceChildren()
+    dialog.oninput = null
+  }
 }
 $('#close').onclick = closeDialog
 $('#notice').onclick = () => { $('#notice').hidden = true }
@@ -94,7 +98,8 @@ window.onbeforeunload = event => {
 }
 
 async function home() {
-  const data = await request('/api/jobs')
+  const [data, library] = await Promise.all([request('/api/jobs'), request('/api/templates')])
+  templateLibrary(library.templates)
   features = data.features
   $('#config').disabled = false
   $('#switch').hidden = $('#work').hidden = true
@@ -132,7 +137,7 @@ async function upload(files) {
 $('#switch').onclick = () => run(home)
 $('#config').onclick = () => {
   const entries = [
-    ['llm', '模型辅助', '经确认后，发送本章少量候选原文。分析起草使用遮盖后的句式、规则和事实占位符。'],
+    ['llm', '模型辅助', '模板复核仅发送章节标题与结构统计。选源使用少量候选原文，分析起草使用遮盖后的句式和事实占位符。纠正取数时可发送业务意见和候选规则。各项均须手动确认。'],
     ['embedding', '向量检索', '在本机按语义查找文字来源。'],
     ['reranker', '候选重排', '在本机按相关性调整检索结果顺序。'],
     ['ocr', '图片识字', '在本机识别所选图片，人工核对后填入文字。']
@@ -192,13 +197,19 @@ $('#projects').onclick = event => {
 $('#create').onsubmit = event => {
   event.preventDefault()
   run(async () => {
-    const file = $('#template').files[0]
-    const query = new URLSearchParams({name:$('#name').value.trim(), lab:$('#lab').value, topic:$('#topic').value.trim(), file:file.name})
-    job = await request('/api/jobs?' + query, file)
+    const scope = {name:$('#name').value.trim(), lab:$('#lab').value, topic:$('#topic').value.trim()}
+    const blueprint = $('#blueprint').value
+    if (blueprint) {
+      job = await request('/api/templates/' + enc(blueprint) + '/jobs', scope)
+    } else {
+      const file = $('#template').files[0]
+      job = await request('/api/jobs?' + new URLSearchParams({...scope, file:file.name}), file)
+    }
     try {
       await upload($('#sources').files)
     } finally {
       $('#create').reset()
+      $('#blueprint').onchange()
       await openJob(job.id)
     }
   }, '正在读取参考 Word…')
@@ -206,6 +217,7 @@ $('#create').onsubmit = event => {
 $('#files').onclick = () => {
   modal('报告与项目资料', `
     <p>参考报告　<b>${esc(job.template)}</b></p>
+    ${job.blueprint ? `<p>共用模板　${esc(job.blueprint.name)} · v${esc(job.blueprint.version)}</p>` : ''}
     <p>课题类型　${esc(job.topic || '未填写，仅用于本报告')}</p>
     ${warnings(job.warnings)}
     <h3>已添加 ${job.sources.length} 份项目资料</h3>
@@ -247,7 +259,7 @@ function navigation() {
   const query = $('#find').value.trim().toLowerCase()
   const status = $('#status').value
   $('#chapters').innerHTML = job.chapters.filter(c =>
-    (status === 'all' || (status === 'flags' ? c.flags > 0 : status === c.state)) &&
+    (status === 'all' || status === c.state || (status === 'flags' && c.flags) || (status === 'samples' && c.samples)) &&
     (String(c.id).includes(query) || c.title.toLowerCase().includes(query))
   ).map(c => `<button data-id="${c.id}" aria-current="${chapter.id === c.id}">
     <span class="index">${String(c.id).padStart(2,'0')}</span>
@@ -280,6 +292,7 @@ async function refresh() {
 
 function byCategory(block) {
   if (filter === 'issues') return unresolved(block)
+  if (filter === 'mapping') return Boolean(block.mapping || block.figureRule)
   if (filter === 'analysis') return Boolean(block.analysis)
   if (filter === 'image') return block.kind === 'image'
   return true
@@ -288,6 +301,8 @@ function drawChapter(stay = false) {
   const {blocks, title, id, state, flags} = chapter
   const pending = state === 'pending'
   const open = blocks.filter(unresolved).length
+  const mapped = blocks.filter(b => b.mapping || b.figureRule).length
+  if (!mapped && filter === 'mapping') filter = 'all'
   const analyses = blocks.filter(b => b.analysis).length
   const images = blocks.filter(b => b.kind === 'image').length
   const count = blocks.filter(byCategory).length
@@ -299,11 +314,13 @@ function drawChapter(stay = false) {
       ${badge(state, stateNames[state])}
       ${!job.unsafe && features.llm && job.sources.length && state !== 'approved' ? '<button class="push" id="local">模型辅助</button>' : ''}
     </div>
+    ${sectionEvidence(chapter.templateInfo)}
     ${warnings(flags)}
     ${job.unsafe ? '<p class="warning">此报告仅供查阅，历史分析结论尚未核查。请点击「切换报告」，重新导入参考报告与本次资料。</p>' : ''}
     ${pending ? '' : `<div class="line filters">
       <button data-filter="all">全部 ${blocks.length}</button>
       <button data-filter="issues">待处理 ${open}</button>
+      ${mapped ? `<button data-filter="mapping">取数规则 ${mapped}</button>` : ''}
       ${analyses ? `<button data-filter="analysis">分析 ${analyses}</button>` : ''}
       <button data-filter="image">图片 ${images}</button>
       ${pages > 1 ? `<div class="line push">
@@ -348,6 +365,22 @@ function picture(url, label) {
   return `<button class="picture" data-zoom="${esc(url)}" title="放大核对">
     <img src="${esc(url)}" alt="${esc(label)}" loading="lazy"></button>`
 }
+const ruleCandidate = b => b.mapping?.status === 'corrected' && b.mapping.reuse
+
+function mappingDetails(b, index) {
+  const m = b.mapping
+  const state = {applied:'已按规则取数', missing:'规则未命中', conflict:'规则取数冲突',
+    corrected:ruleCandidate(b) ? '已提交规则候选' : '仅本次纠正', published:'规则已发布'}
+  const version = m.version ? ` · ${m.status === 'corrected' ? '基于 ' : ''}v${esc(m.version)}` : ''
+  return `<div class="mapStatus">
+    <b>${state[m.status]}${version}</b>
+    <div>${esc(m.label)}</div>
+    ${m.message ? `<small>${esc(m.message)}</small>` : ''}
+    ${ruleCandidate(b) && chapter.state === 'approved' && !job.unsafe ?
+      `<button data-replay="${index}">回放并审核规则</button>` : ''}
+  </div>`
+}
+
 function blockRow(b, index) {
   const image = b.kind === 'image'
   const left = image ? picture(path() + '/original?block=' + enc(b.id), '参考图片') + esc(b.caption) : esc(b.text)
@@ -364,15 +397,19 @@ function blockRow(b, index) {
     <div class="line meta">
       ${badge(b.mode, label)}
       <small>${esc(b.location)}</small>
-      ${job.unsafe ? '' : `<button class="plain push" data-edit="${index}">${b.analysis ? '核对分析' : unresolved(b) ? '处理' : '调整'}</button>`}
+      ${job.unsafe || (b.mapping && b.lockedConflict) ? '' : `<button class="plain push" data-edit="${index}">${b.analysis ? '核对分析' : unresolved(b) ? '处理' : '调整'}</button>`}
+      ${b.canMap && !job.unsafe ? `<button class="plain ${b.mapping && b.lockedConflict ? 'push' : ''}" data-map="${index}">纠正取数</button>` : ''}
     </div>
     <div class="compare">
       <div><small>参考报告</small><div class="copy">${left}</div></div>
       <div><small>本次报告</small><div class="copy">${right}</div>
+      ${b.templateHint ? `<p class="note">${esc(b.templateHint)}</p>` : ''}
       ${b.analysis ? analysisDetails(b.analysis) : ''}
+      ${b.mapping ? mappingDetails(b, index) : ''}
+      ${b.figureRule ? `<div class="note">模板配图　${esc(pairSource(b.figureRule))}</div>` : ''}
       ${b.reason ? `<p class="note">${esc(b.reason)}</p>` : ''}
       ${e ? `<details><summary>${esc(e.name)}　${esc(e.location)}</summary>
-        ${!image && e.kind === 'image' ? picture(asset(e.id), '识字来源') : ''}<div class="copy">${esc(e.text)}</div></details>` : ''}
+        ${!image && !b.figureNote && e.kind === 'image' ? picture(asset(e.id), '识字来源') : ''}<div class="copy">${esc(e.text)}</div></details>` : ''}
       </div>
     </div></article>`
 }
@@ -396,6 +433,10 @@ $('#chapterHead').onclick = event => {
 }
 
 $('#paper').onclick = event => {
+  const button = event.target.closest('button')
+  if (!button) return
+  if (button.hasAttribute('data-map')) return run(() => openMapping(chapter.blocks[Number(button.dataset.map)]), '正在查找候选来源…')
+  if (button.hasAttribute('data-replay')) return run(() => replayRule(chapter.blocks[Number(button.dataset.replay)]), '正在回放已审批项目…')
   const edit = event.target.closest('[data-edit]')
   if (edit) {
     const b = chapter.blocks[Number(edit.dataset.edit)]
@@ -458,13 +499,144 @@ $('#approve').onclick = () => {
   }
   const count = mode => chapter.blocks.filter(b => b.mode === mode).length
   const publications = chapter.blocks.filter(b => b.analysis?.publish).length
+  const candidates = chapter.blocks.filter(ruleCandidate).length
   modal('审批本章', `<h3>${esc(chapter.title)}</h3>
+    ${sectionEvidence(chapter.templateInfo)}
     <p>沿用参考内容 ${count('fixed')} 项，接受建议 ${count('auto')} 项，人工修订或确认 ${count('edit')} 项，批准留空 ${count('blank')} 项。</p>
     ${publications ? `<p class="warning">批准后将向 ${esc(job.lab)} 的「${esc(job.topic)}」课题发布 ${publications} 条分析规则与句式，不含本次取值。</p>` : ''}
+    ${candidates ? `<p class="warning">本章有 ${candidates} 条取数规则候选，审批本章不会发布规则。全部章节批准后，可从目录筛选「取数样本」，在章内「取数规则」中回放并审核。</p>` : ''}
     ${warnings(chapter.flags)}
     <p>确认已逐项核对本章的项目、数值、单位及图表注释。沿用的内容会保留在报告中。</p>
     <small>本机使用模拟身份审批。后续修改需重新审批。</small>`,
     '确认批准', () => save([], true))
+}
+
+function mappingRequest(b, action, params = {}) {
+  return request(part(chapter.id) + '/mapping', {action, id:b.id, seq:chapter.seq, ...params})
+}
+
+function ruleDiff(data, change) {
+  return `<div class="ruleFields mapDiff">
+    <div><small>现行规则${data.version ? ' · v' + esc(data.version) : ''}</small>${esc(data.previous)}</div>
+    <div><small>候选规则</small>${esc(change)}</div>
+  </div>`
+}
+
+async function openMapping(b) {
+  const options = (q, offset, model = false, reason = '') => mappingRequest(b, 'options', {q, offset, model, reason})
+  const initial = await options('', 0)
+  const reusable = job.topic && initial.reusable
+  let selected
+  const reason = () => {
+    const text = $('#mapReason').value.trim()
+    if (!text) throw Error('请填写业务意见，说明正确来源和判断依据。')
+    return text
+  }
+  modal('纠正取数', `
+    <small>${esc(b.location)}　${esc(b.path.slice(1).join(' / '))}</small>
+    <div class="mapDiff ruleFields">
+      <div><small>当前内容</small><div class="copy">${esc(b.mode === 'blank' ? '已申请留空' : b.value || modes[b.mode])}</div>
+        ${b.evidence ? `<small>${esc(b.evidence.name)}　${esc(b.evidence.location)}</small>` : ''}</div>
+      <div id="mapPreview" aria-live="polite"></div>
+    </div>
+    ${b.lockedConflict ? '<p class="warning">来源冲突，请从冲突所涉的来源中选择，并在业务意见中说明裁决依据。</p>' : ''}
+    <label>业务意见（必填）
+      <textarea rows="2" id="mapReason" maxlength="600" placeholder="请说明应从哪里取数及原因"></textarea>
+    </label>
+    <div class="line">
+      <input id="mapQuery" type="search" maxlength="200" aria-label="查找候选来源" placeholder="文件名、工作表或字段，多个词用空格分隔">
+      <button id="mapSearch">查找候选</button>
+    </div>
+    <div id="mapOptions"></div>
+    <div id="mapDiff"></div>
+    <label class="publish"><input type="checkbox" id="mapReuse" ${reusable ? '' : 'disabled'}>
+      <span>提交为同类课题规则候选</span></label>
+    ${reusable ? `<small>全部章节批准后，勾选的字段可用于 ${esc(job.lab)}「${esc(job.topic)}」的历史回放。至少还需一个已全部批准、也勾选该字段的项目。回放通过后再人工发布。盲测请勿勾选。</small>` : ''}
+    ${chapter.state === 'approved' ? '<p class="warning">保存后，本章需要重新审批。修改已发布的取数项会停用对应规则。</p>' : ''}`,
+    '保存纠正', async () => {
+      if (!selected) throw Error('请先选择一条候选并核对预览。')
+      await save([{id:b.id, mode:'map', token:selected.token, reason:reason(), reuse:$('#mapReuse').checked}])
+    })
+  const panel = $('#mapOptions')
+  const query = $('#mapQuery')
+  dialog.oninput = event => { if (event.target !== query) unsaved = true }
+  function display(data, q, offset) {
+    const {choices, total, recommended, message} = data
+    panel.innerHTML = `<div class="line">
+      <small>共 ${total} 项${choices.length ? `，显示 ${offset+1}–${offset+choices.length}` : ''}</small>
+      ${offset ? '<button id="mapEarlier">上页</button>' : ''}
+      ${offset + choices.length < total ? '<button id="mapLater">下页</button>' : ''}
+      ${features.llm && choices.length ? '<button class="push" id="mapSuggest">模型推荐本页规则</button>' : ''}
+      </div>
+      ${message ? `<p class="warning">${esc(message)}</p>` : ''}
+      <div class="scroll mapList" ${choices.length ? '' : 'hidden'}>${choices.map((item, i) => `
+        <button data-choice="${i}" aria-pressed="false">
+          <span>${item.token === recommended ? badge('auto', '模型推荐') : ''} ${esc(item.label)}</span>
+          <strong class="copy">${esc(item.value)}</strong>
+          <small>${esc(item.name)}　${esc(item.location)}</small>
+        </button>`).join('')}</div>`
+    function preview(item) {
+      selected = item
+      $('#accept').disabled = !item
+      $('#mapPreview').innerHTML = '<small>纠正后</small>' + (item ?
+        `<div class="copy">${esc(item.value)}</div><small>${esc(item.name)}　${esc(item.location)}</small>` : '选择下方候选预览')
+      $('#mapDiff').innerHTML = ruleDiff(data, item ? item.label : '尚未选择')
+    }
+    preview(null)
+    if (recommended) panel.querySelector('.tag')?.scrollIntoView({block:'nearest'})
+    panel.onclick = event => {
+      const choice = event.target.closest('[data-choice]')
+      if (!choice) return
+      for (const row of panel.querySelectorAll('[data-choice]')) row.setAttribute('aria-pressed', row === choice)
+      preview(choices[Number(choice.dataset.choice)])
+      unsaved = true
+    }
+    if ($('#mapEarlier')) $('#mapEarlier').onclick = () => search(q, offset - 20)
+    if ($('#mapLater')) $('#mapLater').onclick = () => search(q, offset + 20)
+    if ($('#mapSuggest')) $('#mapSuggest').onclick = () => run(async () => {
+      const opinion = reason()
+      if (!confirm('将向已配置的模型网关发送完整业务意见、本页规则的字段、表头、行键、文件类型、工作表名和单位。系统不另发文件名或结果值。请先检查意见中有无敏感信息。模型只做推荐，仍需您手动选择。继续吗？')) return
+      $('#mapSuggest').textContent = '正在请求模型…'
+      try {
+        display(await options(q, offset, true, opinion), q, offset)
+      } finally {
+        if ($('#mapSuggest')) $('#mapSuggest').textContent = '模型推荐本页规则'
+      }
+    })
+  }
+  const search = (q, offset) => run(async () => display(await options(q, offset), q, offset))
+  $('#mapSearch').onclick = () => search(query.value.trim(), 0)
+  query.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) $('#mapSearch').click() }
+  display(initial, '', 0)
+}
+
+async function replayRule(b) {
+  const result = await mappingRequest(b, 'replay')
+  const {results, message, canPublish, stamp} = result
+  modal('回放并审核规则', `
+    <h3>${esc(job.lab)} · ${esc(job.topic)}</h3>
+    <small>${esc(chapter.title)}　${esc(b.path.slice(1).join(' / '))}</small>
+    ${ruleDiff(result, result.label)}
+    <details class="proof"><summary>查看候选映射 JSON</summary><pre class="copy">${esc(JSON.stringify(result.proposal, null, 2))}</pre></details>
+    <p>业务意见　${esc(b.reason)}</p>
+    <h3>历史项目回放 · ${results.length} 项</h3>
+    <small>仅核对同实验室、同类课题中已勾选、全章批准且章名和字段一致的记录。回放结果仅供回归检查。</small>
+    ${results.map(row => `<div class="file">
+      <b>${row.status === 'pass' ? badge('approved','通过') : badge('conflict','未通过')}　${esc(row.name)}</b>
+      <span>${esc(row.message)}</span>
+    </div>`).join('')}
+    ${message ? `<p class="${canPublish ? '' : 'warning'}">${esc(message)}</p>` : ''}
+    ${canPublish ? '<small>本机使用模拟身份审批。发布后同实验室、同类课题可按本规则重新取数。</small>' : ''}`,
+    '批准发布规则', async () => {
+      if (!canPublish) return
+      await mappingRequest(b, 'publish', {stamp})
+      dialog.close()
+      await refresh()
+    })
+  if (!canPublish) {
+    $('#accept').hidden = true
+    $('#cancel').textContent = '关闭'
+  }
 }
 
 const methods = {compare:'首尾比较', ratio:'计算倍数', trend:'按序看趋势'}
@@ -602,20 +774,22 @@ function openEditor(block) {
   const semantic = !image && (features.embedding || features.reranker)
   const canRead = !image && features.ocr && !conflict && !analysis
   const original = image ? picture(path() + '/original?block=' + enc(block.id), '原图') + esc(block.caption) : esc(block.text)
-  let source = block.evidence
+  let source = block.figureNote ? null : block.evidence
   modal(analysis ? '核对分析依据' : image ? '核对配图' : '核对文字', `
     <small>参考报告　${esc(block.location)}</small>
     <div class="copy original">${original}</div>
+    ${block.templateHint ? `<p class="warning">${esc(block.templateHint)}</p>` : ''}
     ${block.role === 'paragraph' && block.mode === 'fixed' && !block.path
       ? '<button id="markAnalysis">标为结果分析，按新数据起草</button>' : ''}
     ${image ? '<p>纵向整页放入横框后会等比缩小。请优先选择原图，核对图题、图注及清晰度。</p>' : ''}
+    ${block.figureRule || block.figureNote ? '<p class="warning">此图与注释关联。手动修改请填写处理说明，并核对图题、来源和组别。</p>' : ''}
     ${conflict ? '<p class="warning">存在来源冲突。请选择有效来源并说明处理依据。</p>' : ''}
     ${analysis ? `<p class="warning">请完整引用本项目的分析记录，保留原始条件和否定词。请填写处理说明，依据不足可申请留空。</p>` : ''}
     ${block.reason && !['blank','edit'].includes(block.mode) ? `<p>${esc(block.reason)}</p>` : ''}
     <label>处理方式
       <select id="editorMode">
         <option value="edit">${image ? '从资料选图' : '修订内容'}</option>
-        ${conflict || analysis ? '' : '<option value="fixed">确认沿用参考内容</option>'}
+        ${conflict || analysis || block.templateDynamic ? '' : '<option value="fixed">确认沿用参考内容</option>'}
         ${conflict ? '' : '<option value="blank">申请留空</option>'}
       </select>
     </label>
@@ -649,7 +823,7 @@ function openEditor(block) {
       if (mode === 'edit' && $('#ocrReview')) throw Error('请先核对并填入识别文字，或取消本次识别。')
       if (mode === 'edit' && !id && (image || conflict || analysis)) throw Error('请选择有效来源。')
       if (mode === 'edit' && !image && !value.trim()) throw Error('请填写完整文字，或申请留空。')
-      const needsReason = analysis || !id || conflict || (!image && source.kind === 'image')
+      const needsReason = analysis || !id || conflict || block.figureRule || block.figureNote || (!image && source.kind === 'image')
       if (mode !== 'fixed' && needsReason && !reason) throw Error('请填写处理说明。')
       await save([{id:block.id, mode, reason, value, source:id}])
     })

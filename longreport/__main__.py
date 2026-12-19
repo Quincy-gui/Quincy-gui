@@ -10,14 +10,17 @@ import re
 import sqlite3
 from urllib.parse import parse_qsl
 
-from . import compare_layout, config, docx_engine, sources, workflow as flow
+from . import compare_layout, config, docx_engine, sources, template_library, workflow as flow
 from pypdfium2 import PdfiumError
 
 HERE = Path(__file__).resolve().parent
 FILES = {'/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
+         '/templates.js': ('templates.js', 'text/javascript'),
+         '/pairs.js': ('pairs.js', 'text/javascript'),
          '/app.js': ('app.js', 'text/javascript')}
 DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-API = re.compile(r'/api/jobs/([0-9a-f]{32})(?:/(sources|search|ocr|export|original|assets/[\da-f]+-\d+|chapters/\d+(?:/generate)?))?')
+API = re.compile(r'/api/jobs/([0-9a-f]{32})(?:/(sources|search|ocr|export|original|assets/[\da-f]+-\d+|chapters/\d+(?:/(?:generate|mapping))?))?')
+TEMPLATES = re.compile(r'/api/templates/([0-9a-f]{32})(?:/(samples|evidence|remove|discover|draft|review|publish|jobs))?')
 
 
 def search(evidence, query, settings):
@@ -82,6 +85,34 @@ class Handler(BaseHTTPRequestHandler):
     def handle_api(self, db, path, query):
         post = self.command == 'POST'
         settings = self.server.settings
+        if path == '/api/templates':
+            if post:
+                return template_library.start(db,query['lab'],query['topic'],query['name'],
+                                              query['file'],self.body(True))
+            return dict(templates=template_library.catalog(db))
+        template = TEMPLATES.fullmatch(path)
+        if template:
+            tid, action = template.groups()
+            if not post and not action:
+                return template_library.detail(db,tid)
+            if post and action == 'samples':
+                return template_library.append(db,tid,int(query['seq']),query['file'],self.body(True))
+            if post and action == 'evidence':
+                return template_library.attach(db,tid,int(query['seq']),int(query['sample']),
+                                               query['file'],self.body(True),pages=query.get('pages')=='1')
+            if post and action == 'remove':
+                return template_library.remove(db,tid,self.body())
+            if post and action == 'discover':
+                return template_library.discover(db,tid,self.body(),settings['llm'])
+            if post and action == 'review':
+                return template_library.review(db,tid,self.body(),settings['llm'])
+            if post and action == 'draft':
+                return template_library.save_draft(db,tid,self.body())
+            if post and action == 'publish':
+                return template_library.publish(db,tid,self.body())
+            if post and action == 'jobs':
+                return template_library.launch(db,tid,self.body())
+            raise ValueError('模板操作无效。')
         if post and path == '/api/layout':
             split = int(query['split'])
             pair = self.body(True, limit=256)
@@ -113,6 +144,10 @@ class Handler(BaseHTTPRequestHandler):
             return flow.recognize(db, jid, self.body()['source'], settings['ocr'])
         if op and op.startswith('chapters/'):
             cid = int(op.split('/')[1])
+            if op.endswith('/mapping'):
+                if not post:
+                    raise ValueError('请提交取数操作。')
+                return flow.mapping(db, jid, cid, self.body(), settings['llm'])
             if post and op.endswith('generate'):
                 llm = settings['llm'] if self.body().get('model') is True else None
                 return flow.generate(db, jid, cid, llm)
@@ -137,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == 'GET' and path in FILES:
             name, mime = FILES[path]
             return self.send((HERE / name).read_bytes(), mime + '; charset=utf-8')
-        if not path.startswith('/api/jobs') and path != '/api/layout':
+        if not path.startswith(('/api/jobs','/api/templates')) and path != '/api/layout':
             return self.send({}, status=404)
         try:
             with closing(flow.connect(self.server.database)) as db, db:

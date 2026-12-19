@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import analysis_agent, analysis_facts, analysis_schema, docx_engine, local_model, matching, ocr, sources
+from . import figure_rules, mapping_feedback as feedback, mapping_selector, pair_learning, template_agent
 
 
 def dumps(obj):
@@ -50,7 +51,24 @@ def initialize(path):
             FOREIGN KEY(job,chapter) REFERENCES chapters(job,id), UNIQUE(job,chapter,block)
         );
         CREATE INDEX IF NOT EXISTS lesson_pattern ON analysis_lessons(signature);
+        CREATE TABLE IF NOT EXISTS blueprints(
+            id TEXT PRIMARY KEY, lab TEXT NOT NULL, topic TEXT NOT NULL, name TEXT NOT NULL,
+            base TEXT NOT NULL, original BLOB NOT NULL, version INTEGER NOT NULL DEFAULT 0,
+            parent INTEGER NOT NULL, seq INTEGER NOT NULL, plan TEXT NOT NULL, advice TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS blueprint_version ON blueprints(lab,topic,name,version)
+            WHERE version>0;
+        CREATE TABLE IF NOT EXISTS blueprint_files(
+            blueprint TEXT REFERENCES blueprints, name TEXT NOT NULL, digest TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, profile TEXT NOT NULL, PRIMARY KEY(blueprint,digest),
+            UNIQUE(blueprint,fingerprint)
+        );
+        CREATE TABLE IF NOT EXISTS job_blueprints(
+            job TEXT PRIMARY KEY REFERENCES jobs, blueprint TEXT NOT NULL REFERENCES blueprints
+        );
         """)
+        db.executescript(feedback.SCHEMA)
+        db.executescript(pair_learning.SCHEMA)
     db.close()
 
 
@@ -82,7 +100,7 @@ def lessons(db, lab, topic):
     return {row[0]: json.loads(row[1]) for row in rows}
 
 
-def create(db, name, lab, file, raw, topic=''):
+def create(db, name, lab, file, raw, topic='', *, blueprint=None):
     check_name(name, 80)
     if lab not in ('MS', 'DMPK') or not check_name(file).lower().endswith('.docx'):
         raise ValueError('请选择 MS 或 DMPK，并上传 DOCX 格式的参考报告。')
@@ -91,15 +109,23 @@ def create(db, name, lab, file, raw, topic=''):
     warnings.extend('参考报告 · ' + s for s in matching.prepare(template['chapters']))
     topic = check_name(topic,60).strip() if topic else ''
     learned = analysis_schema.prepare(template['chapters'], lessons(db,lab,topic))
+    if blueprint:
+        template_agent.apply(template['chapters'], blueprint['plan'], warnings, blueprint['version'])
     warnings.append('请逐章检查沿用文字、图题和注释。导出前后请在 Word 中检查旧项目痕迹、属性、页眉页脚与分页。')
     jid = uuid4().hex
     db.execute("INSERT INTO jobs(id,name,lab,template,original,warnings) VALUES(?,?,?,?,?,?)",
                (jid, name.strip(), lab, file, raw, dumps(warnings)))
     db.execute("INSERT INTO analysis_scope VALUES(?,?)", (jid,topic))
+    if blueprint:
+        db.execute("INSERT INTO job_blueprints VALUES(?,?)", (jid,blueprint['id']))
+        log(db, jid, 'template.use', detail=dict(id=blueprint['id'],version=blueprint['version']))
     for chapter in template['chapters']:
+        content = dict(blocks=chapter['blocks'], flags=[])
+        if blueprint:
+            content['templateInfo'] = chapter['templateInfo']
         db.execute("INSERT INTO chapters VALUES(?,?,?,?,?,?,?,?)",
                    (jid, chapter['id'], chapter['title'], len(chapter['blocks']), 'pending', 0, 0,
-                    dumps(dict(blocks=chapter['blocks'], flags=[]))))
+                    dumps(content)))
     log(db, jid, 'template.scan', detail={'sha256': hashlib.sha256(raw).hexdigest(), 'learned':learned})
     return job(db, jid)
 
@@ -126,6 +152,15 @@ def index(db, jid):
     return _index(db.execute("PRAGMA database_list").fetchone()[2], jid, rev)
 
 
+def parse_source(name, raw, digest, *, pages=False):
+    parsed = sources.scan(name, raw, fingerprint_pages=pages)
+    if not parsed['items']:
+        raise ValueError('没有可检索内容，请检查文件或另存 PDF。')
+    for n, item in enumerate(parsed['items']):
+        item.update(id=f'{digest[:16]}-{n}', name=name, digestFile=digest)
+    return parsed
+
+
 def add_source(db, jid, name, raw):
     scope(db, jid)
     check_name(name)
@@ -135,18 +170,22 @@ def add_source(db, jid, name, raw):
     template = required(db.execute('SELECT original FROM jobs WHERE id=?', (jid,)).fetchone())[0]
     if raw == template:
         raise ValueError('参考报告不能用作当前项目资料。')
-    parsed = sources.scan(name, raw)
+    if name.lower().endswith('.docx'):
+        fingerprints = db.execute("""SELECT f.digest,f.fingerprint FROM job_blueprints j
+            JOIN blueprint_files f ON f.blueprint=j.blueprint WHERE j.job=?""", (jid,)).fetchall()
+        if fingerprints and (any(digest==r['digest'] for r in fingerprints) or
+                             template_agent.fingerprint(raw) in {r['fingerprint'] for r in fingerprints}):
+            raise ValueError('模板学习使用的历史报告不能作为当前项目资料。')
+    parsed = parse_source(name, raw, digest)
     items = parsed['items']
-    if not items:
-        raise ValueError('没有可检索内容，请检查文件或另存 PDF。')
-    for n, item in enumerate(items):
-        item.update(id=f'{digest[:16]}-{n}', name=name, digestFile=digest)
+    pair_learning.check_current(db, jid, digest, items)
     db.execute('INSERT INTO inputs VALUES(?,?,?,?,?,?,?,?)',
                (jid, digest, name, raw, dumps(items), len(items),
                 sum(i['kind'] == 'image' for i in items), dumps(parsed['warnings'])))
     db.execute("UPDATE jobs SET revision=revision+1 WHERE id=?", (jid,))
     db.execute("UPDATE chapters SET state='pending',alerts=0,seq=seq+1 WHERE job=?", (jid,))
     db.execute("DELETE FROM analysis_lessons WHERE job=?", (jid,))
+    db.execute("DELETE FROM mapping_cases WHERE job=?", (jid,))
     log(db, jid, 'source.add', detail={'sha256': digest, 'items': len(items)})
     # Return a descriptor here. The server reads the updated job after transaction commit.
     return len(items)
@@ -164,8 +203,14 @@ def job(db, jid):
     result = required(next((s for s in summaries(db) if s['id'] == jid), None))
     row = db.execute('SELECT topic FROM analysis_scope WHERE job=?', (jid,)).fetchone()
     result.update(unsafe=row is None, topic=row[0] if row else '')
+    origin = db.execute("""SELECT b.id,b.name,b.version FROM job_blueprints j
+        JOIN blueprints b ON b.id=j.blueprint WHERE j.job=?""", (jid,)).fetchone()
+    if origin:
+        result['blueprint'] = dict(origin)
     result['chapters'] = [dict(c) for c in db.execute(
-        "SELECT id,title,count,state,alerts flags FROM chapters WHERE job=? ORDER BY id", (jid,))]
+        """SELECT id,title,count,state,alerts flags,
+            (SELECT COUNT(*) FROM mapping_cases m WHERE m.job=c.job AND m.chapter=c.id) AS samples
+            FROM chapters c WHERE job=? ORDER BY id""", (jid,))]
     result['warnings'] = json.loads(db.execute("SELECT warnings FROM jobs WHERE id=?", (jid,)).fetchone()[0])
     result['sources'] = []
     for row in db.execute("SELECT name,count,images,warnings FROM inputs WHERE job=? ORDER BY rowid", (jid,)):
@@ -187,12 +232,17 @@ def chapter(db, jid, cid):
 
 def view(data, evidence):
     for b in data['blocks']:
+        b['canMap'] = data['state'] != 'pending' and mapping_selector.eligible(b)
+        if data['state'] == 'pending' and b.pop('mapping', None):
+            b['manual'] = False
         if data['state'] == 'pending' and 'analysis' in b:
             b.update(mode='missing', value='', source='', reason='', manual=False, lockedConflict=False)
             b['analysis'].update(status='missing', sources=[], steps=[], facts=[], publish=False)
         if data['state'] == 'pending' and not b.get('manual') and 'path' in b:
             b.update(mode='missing', source='', value='', reason='', lockedConflict=False)
         b['evidence'] = matching.describe(evidence.items[b['source']]) if b['source'] else None
+        if b['evidence'] and b.get('mapping', {}).get('rule'):
+            b['evidence']['location'] = mapping_selector.location(evidence.items[b['source']], b['mapping']['rule'])
     if data['state'] == 'pending':
         data['flags'] = []
     return data
@@ -200,7 +250,7 @@ def view(data, evidence):
 
 def persist(db, jid, data, action, detail=None):
     cid, seq = data['id'], data['seq']
-    content = dumps({k: data[k] for k in ('blocks', 'flags')})
+    content = dumps({k: data[k] for k in ('blocks', 'flags', 'templateInfo') if k in data})
     alerts = sum(b['mode'] in ('missing', 'conflict', 'review') for b in data['blocks'])
     changed = db.execute("""UPDATE chapters SET seq=seq+1,state=?,content=?,alerts=?
                           WHERE job=? AND id=? AND seq=?""", (data['state'], content, alerts, jid, cid, seq))
@@ -219,13 +269,16 @@ def generate(db, jid, cid, llm=None):
     if not evidence.items:
         raise ValueError('请先添加本项目的资料。')
     refreshed = data['state'] == 'pending'
-    data.update(state='draft', flags=matching.generate(data['blocks'], evidence))
+    ordinary, flags, applied = feedback.apply(db, jid, data, evidence, refreshed)
+    if data.get('templateInfo',{}).get('figures'):
+        ordinary = figure_rules.apply(ordinary,evidence,refreshed,flags,applied)
+    data.update(state='draft', flags=flags + matching.generate(ordinary, evidence))
     if llm is not None:
         local_model.suggest(data, evidence, llm)
     analysis_agent.draft(data, evidence, llm, refreshed=refreshed)
     analyses = {b['id']: b['analysis']['status'] for b in data['blocks'] if 'analysis' in b}
     persist(db, jid, data, 'chapter.generate', {'model': llm is not None, 'flagCount': len(data['flags']),
-                                               'analysis': analyses})
+                                               'analysis': analyses, 'mappings': applied})
     return view(data, evidence)
 
 
@@ -239,8 +292,14 @@ def revise(b, patch, evidence, db, jid):
     reason = reason.strip()
     if mode not in ('fixed', 'blank', 'edit'):
         raise ValueError('请选择沿用、留空或手工修改。')
+    if (b.get('figureRule') or b.get('figureNote')) and not reason:
+        raise ValueError('修改配图或注释请填写处理说明。')
+    if mode == 'fixed' and b.get('templateDynamic'):
+        raise ValueError('共用模板的动态内容不能沿用历史值，请核对本项目资料。')
     if b['lockedConflict'] and (mode != 'edit' or not source or not reason):
         raise ValueError('冲突必须选定来源并说明解决理由，不能留空或沿用。')
+    if b['lockedConflict'] and b.get('mapping'):
+        raise ValueError('请通过「纠正取数」选定有效的冲突来源，写入原件中的值。')
     if mode == 'edit':
         if source:
             item = required(evidence.items.get(source))
@@ -269,6 +328,39 @@ def revise(b, patch, evidence, db, jid):
         source = ''
     b.update(mode=mode, value=value, source=source, reason=reason, manual=True,
              resolution=b.get('candidates', []))
+    b.pop('mapping', None)
+
+
+def mapping(db, jid, cid, request, llm=None):
+    scope(db, jid)
+    action = request.get('action')
+    if action == 'publish' and not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
+    data = chapter(db, jid, cid)
+    if data['seq'] != request.get('seq') or data['state'] == 'pending':
+        raise ValueError('请先生成最新章节，重新打开后核对。')
+    b = required(next((b for b in data['blocks'] if b['id']==request.get('id')), None))
+    if not mapping_selector.eligible(b):
+        raise ValueError('仅支持明确的字段或表格取数。')
+    sig = feedback.targets(db, jid, data).get(b['id'])
+    if action == 'options':
+        result = feedback.options(db, jid, data, b, sig, index(db, jid), request, llm)
+        if request.get('model') is True:
+            log(db, jid, 'mapping.recommend', cid, data['seq'],
+                dict(block=b['id'], count=len(result['choices']), suggested=bool(result['recommended'])))
+        return result
+    if action not in ('replay', 'publish'):
+        raise ValueError('请检查取数操作。')
+    result = feedback.replay(db, jid, data, b, sig, index)
+    detail = dict(block=b['id'], version=result['version'], passed=result['canPublish'],
+                  results=result['results'], stamp=result['stamp'])
+    if action == 'replay':
+        log(db, jid, 'mapping.replay', cid, data['seq'], detail)
+        return result
+    feedback.publish(db, jid, data, b, sig, result, request.get('stamp'))
+    detail.update(version=b['mapping']['version'])
+    persist(db, jid, data, 'mapping.publish', detail)
+    return dict(version=detail['version'])
 
 
 def save(db, jid, cid, request):
@@ -285,25 +377,42 @@ def save(db, jid, cid, request):
         raise ValueError('同一项一次只能处理一次。')
     blocks = {b['id']: b for b in data['blocks']}
     evidence = index(db, jid)
+    corrections = []
     for patch in patches:
         b = required(blocks.get(patch['id']))
-        if patch.get('mode') == 'mark_analysis':
+        if patch.get('mode') == 'map':
+            if not mapping_selector.eligible(b):
+                raise ValueError('仅支持明确的字段或表格取数。')
+            sig = feedback.targets(db, jid, data).get(b['id'])
+            old = b['source']
+            feedback.correct(db, jid, data, b, sig, evidence, patch)
+            corrections.append(dict(block=b['id'], previous=old, source=b['source'],
+                                    candidate=b['mapping'], reason=b['reason']))
+        elif patch.get('mode') == 'mark_analysis':
             if not (b['role']=='paragraph' and b['mode']=='fixed' and 'path' not in b):
                 raise ValueError('仅可将未映射的普通文字标记为分析段落。')
             analysis_schema.mark(b, data['title'], force=True)
             analysis_agent.calculate(b, evidence)
         else:
             revise(b, patch, evidence, db, jid)
+            if 'figureRule' in b:
+                figure_rules.sync_note(b,blocks,evidence)
     approve = request.get('approve') is True
     if approve and any(b['mode'] in ('missing', 'conflict', 'review') for b in data['blocks']):
         raise ValueError('本章仍有缺项、冲突或待确认分析，请逐项核对。')
     if approve:
         analysis_facts.verify_report(data['blocks'])
+        feedback.verify_headers(data['blocks'])
+        if data.get('templateInfo',{}).get('figures'):
+            figure_rules.verify(data['blocks'],evidence)
     publish = [b for b in data['blocks'] if b.get('analysis',{}).get('publish')]
     if publish and not topic:
         raise ValueError('未指定课题类型，不能跨项目复用分析规则。')
     data.update(state='approved' if approve else 'draft')
     persist(db, jid, data, 'chapter.approve' if approve else 'chapter.edit', patches)
+    if corrections:
+        log(db, jid, 'mapping.correct', cid, data['seq'], corrections)
+    feedback.sync_cases(db, jid, data)
     db.execute('DELETE FROM analysis_lessons WHERE job=? AND chapter=?', (jid,cid))
     if approve and publish:
         for b in publish:
@@ -360,7 +469,7 @@ def export(db, jid, draft):
     evidence = index(db, jid)
     changes, versions = {}, {}
     written = []
-    current_digest, current_file = None, None
+    pictures, groups = [], {}
     for row in db.execute("SELECT id,state,seq,content FROM chapters WHERE job=? ORDER BY id", (jid,)):
         if row['state'] == 'pending' or (not draft and row['state'] != 'approved'):
             raise ValueError('请先生成全部章节。核准版还需逐章确认通过。')
@@ -368,6 +477,8 @@ def export(db, jid, draft):
         for b in json.loads(row['content'])['blocks']:
             if b['kind'] == 'text':
                 written.append(b)
+            else:
+                pictures.append(b)
             if 'analysis' in b and (b['mode']=='fixed' or not draft and b['mode'] not in ('edit','blank')):
                 raise ValueError('分析段落尚未完成复核，不能导出。')
             if b['mode'] == 'fixed':
@@ -378,13 +489,23 @@ def export(db, jid, draft):
                     changes[b['id']] = b''
                     continue
                 item = evidence.items[b['source']]
-                if item['digestFile'] != current_digest:
-                    current_digest = item['digestFile']
-                    current_file = input_bytes(db, jid, current_digest)
-                changes[b['id']] = sources.read_image(item['name'], current_file, item['asset'])
+                groups.setdefault(item['digestFile'], []).append((b,item))
             else:
                 changes[b['id']] = b.get('prefix', '') + b.get('suffix', '') if missing else b['value']
     analysis_facts.verify_report(written)
+    feedback.verify_headers(written)
+    audit = not draft and any('figureRule' in b for b in pictures)
+    if audit:
+        figure_rules.verify(written+pictures,evidence,final=True)
+    used = {}
+    for file_hash, entries in groups.items():
+        images = sources.read_images(entries[0][1]['name'], input_bytes(db,jid,file_hash),
+                                     (item['asset'] for _,item in entries))
+        for block, item in entries:
+            asset = images[item['asset']]
+            if audit and 'figureRule' in block:
+                figure_rules.check_image(block,item,asset,used)
+            changes[block['id']] = asset
     raw = docx_engine.render(original(db, jid), changes)
     log(db, jid, 'export.draft' if draft else 'export.approved',
         detail=dict(versions=versions, sha256=hashlib.sha256(raw).hexdigest()))

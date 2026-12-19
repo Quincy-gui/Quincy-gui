@@ -33,7 +33,9 @@ def candidate(block, title):
     text = block['text'].strip()
     if block['role']=='heading' and not re.search(r'[。！？]|高于|低于|显著|不合格|通过',text):
         return False
-    if CLAIM.search(text) or REQUIRES_RECORD.search(text) or len(set(GROUP.findall(text))) >= 2:
+    # A descriptive title such as "图 1 场地统计" is not a statistical assertion.
+    wording = text.removesuffix('统计') if block['role']=='caption' else text
+    if CLAIM.search(text) or REQUIRES_RECORD.search(wording) or len(set(GROUP.findall(text))) >= 2:
         return True
     if block['role'] in ('heading','caption','table'):
         return False

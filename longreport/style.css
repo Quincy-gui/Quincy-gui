@@ -75,6 +75,11 @@ aside p { margin:14px }
 input[type=file] { padding:0; border:0; background:transparent; font-size:13px; cursor:pointer }
 ::file-selector-button { border-radius:5px; margin-right:12px }
 #create .line { margin-top:24px }
+#create .setupHead { margin-top:0; flex-wrap:wrap }
+#blueprintPick { margin:12px 0; grid-template-columns:minmax(0,1fr) }
+#create :disabled { background:var(--canvas); color:var(--muted) }
+.sectionEvidence { margin:5px 0; line-height:1.4 }
+.sectionEvidence .warning { margin-top:6px }
 #toolbar { padding:12px 24px; border-bottom:1px solid var(--line); background:white }
 #toolbar h1, #chapterHead h2, nav button span:nth-child(2) {
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
@@ -114,7 +119,7 @@ nav button[aria-current=true] { background:var(--ice); color:#174ba8; font-weigh
 article { background:white; border:1px solid var(--line); border-bottom:0 }
 article:first-child { border-radius:8px 8px 0 0 }
 article:last-child { border-bottom:1px solid var(--line); border-radius:0 0 8px 8px }
-.meta { padding:6px 12px 0 18px; gap:8px }
+.meta { padding:6px 12px 0 18px; gap:8px; flex-wrap:wrap }
 .meta button { min-height:28px; padding:3px 7px; font-size:13px }
 .compare { display:grid; grid-template-columns:1fr 1fr; padding:6px 0 14px }
 .compare > div { padding:0 18px; min-width:0 }
@@ -140,6 +145,22 @@ article:last-child { border-bottom:1px solid var(--line); border-radius:0 0 8px 
 .operations label { gap:6px }
 .publish { display:flex; align-items:flex-start; gap:8px }
 .publish input { flex:none; position:relative; top:3px }
+.mapStatus { display:grid; gap:4px; margin-top:8px; color:var(--muted); font-size:13px }
+.mapStatus b { color:var(--blue) }
+.mapStatus button { justify-self:start; padding:3px 10px; min-height:30px }
+.mapDiff { margin-top:10px; gap:6px }
+.mapDiff > div { padding:9px 12px; background:var(--canvas); border-radius:6px }
+.mapDiff > div + div { background:#ecf6f3 }
+.mapDiff small { display:block; font-size:12px }
+.mapDiff .copy { max-height:14vh; overflow:auto }
+#mapOptions .line { margin:8px 0; flex-wrap:wrap; gap:6px }
+#mapOptions button { padding:5px 10px; font-size:13px; min-height:30px }
+.mapList { max-height:26vh; border:1px solid var(--line); border-radius:7px }
+.mapList button { display:grid; text-align:left; width:100%; border:0; border-radius:0; gap:2px }
+.mapList button + button { border-top:1px solid var(--line) }
+.mapList [aria-pressed=true] { box-shadow:inset 3px 0 var(--blue); color:var(--blue); background:var(--ice) }
+.mapList :focus-visible { outline-offset:-3px }
+.mapList .copy { font-size:14px }
 .picture { display:block; width:100%; padding:0; border:none; cursor:zoom-in; margin:6px 0 }
 .picture img { display:block; max-width:100%; max-height:210px; margin:auto }
 footer { padding:12px 26px; background:white; border-top:1px solid var(--line) }
@@ -160,6 +181,52 @@ dialog::backdrop { background:#132b4559 }
 #content { padding:16px 24px 22px }
 #content label { min-width:0; grid-template-columns:minmax(0,1fr) }
 #content .line label { grid-template-columns:none }
+#dialog:has(#learnOverview) { width:min(900px,94vw) }
+#learnIntro .drop { margin-block:12px }
+#learnHistory { max-height:16vh; margin:5px 0 15px }
+#learnOverview > .line { flex-wrap:wrap }
+#learnOverview .warning { margin:8px 0 }
+#learnOverview .publish { margin-bottom:0; font-size:13px }
+#learnStatus { color:var(--blue); margin-top:6px }
+.learnMore { margin:10px 0 5px }
+.learnMore input { flex:1 1 180px }
+#pairPanel { padding:10px 12px; border:1px solid var(--line); border-radius:7px }
+#pairPanel > summary { font-size:14px }
+#pairPanel .line { flex-wrap:wrap; gap:6px 10px }
+#pairPanel .publish { margin-block:0; cursor:pointer }
+.pairFiles { max-height:max(320px,34dvh); margin-block:10px; background:#f7f9fc; border-radius:6px }
+.pairSample, .pairItem { padding:10px 12px }
+.pairSample + .pairSample, .pairItem + .pairItem { border-top:1px solid var(--line) }
+.pairSample > .line:first-child b, .pairSource span, .pairItem .line > b:first-of-type { flex:1 1 12em }
+.pairSource { color:var(--muted); margin-top:4px }
+.pairSource button { min-height:28px; padding:2px 8px }
+.pairTools { margin:10px 0 }
+#pairProgress, #pairApproval { color:var(--blue) }
+#pairResults:not(:empty) { padding-top:12px; margin-top:10px; border-top:1px solid var(--line) }
+#pairChosen, [data-pair-approved] { color:var(--teal); font-weight:600 }
+#pairFilter { width:auto; padding:5px 8px }
+#pairRows { max-height:42dvh; border-block:1px solid var(--line) }
+#pairRows .pairItem:has(:checked) { background:#f1fbf8 }
+#pairRows small { margin-block:3px }
+#pairRows details { margin-top:5px }
+.pairProof { margin-top:6px; border-left:3px solid #bccada; background:var(--canvas); padding:6px 10px }
+#pairPages:not(:empty) { margin-top:8px }
+.learnCounts {
+  margin:12px 0; border-radius:7px; background:var(--canvas); color:var(--muted);
+  display:grid; grid-template-columns:repeat(6,1fr); gap:6px; padding:8px;
+  text-align:center; font-size:13px;
+}
+.learnCounts b { color:var(--ink); display:block; font-size:18px }
+.learnCounts span:last-child b { color:var(--amber) }
+.learnGrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:14px }
+#learnSections, #sectionItems { max-height:36dvh }
+#learnSections { background:#fafcff; color:var(--muted) }
+#learnSections button { padding:9px 12px }
+#learnSections span { font-size:12px }
+#learnSections .tag { margin-right:3px; padding:2px 4px; display:inline-block }
+#sectionItems { padding:2px 8px 2px 2px }
+#sectionItems .line { margin-top:10px }
+#sectionItems .templateItem { grid-template-columns:minmax(0,1fr) }
 .feature { padding:11px 0; border-bottom:1px solid var(--line) }
 .feature small, #lookupHint { display:block }
 .feature .tag { flex-shrink:0 }
@@ -201,6 +268,10 @@ dialog::backdrop { background:#132b4559 }
   .fields label:last-child { grid-column:1/-1 }
 }
 @media(max-width:680px) {
+  #dialog:has(#learnOverview) #actions { flex-wrap:wrap; gap:6px }
+  #dialog:has(#learnOverview) #actions button { font-size:13px; padding-inline:8px }
+  #pairPanel, .pairSample, .pairItem { padding:8px }
+  .pairFiles, #pairRows:not(:has(.pairItem:nth-child(3))) { max-height:none }
   header { min-height:48px; padding:0 12px; gap:7px }
   .brand { font-size:18px; gap:5px }
   .product { margin:0; padding:0; border:none; font-size:15px }
@@ -214,6 +285,12 @@ dialog::backdrop { background:#132b4559 }
   #create h1 { font-size:20px }
   #create .line { flex-wrap:wrap; margin-top:10px }
   .drop { padding:10px; margin:12px 0 }
+  .learnGrid { grid-template-columns:minmax(0,1fr); gap:9px }
+  .learnCounts { grid-template-columns:repeat(3,1fr) }
+  .learnCounts b { display:inline; margin-right:5px; font-size:15px }
+  #learnSections { max-height:18dvh }
+  #learnSections button { padding:7px 10px }
+  #sectionItems { max-height:none; padding:0 3px }
   #work aside { flex:none; border:0; border-bottom:1px solid var(--line) }
   #stats { display:flex; align-items:center; padding:4px 12px; gap:8px }
   #stats .line { flex:none }

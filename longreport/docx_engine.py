@@ -369,6 +369,10 @@ class _Template:
                         if not value.strip():
                             continue
                         block.update(kind="text", role=role, text=value)
+                        if role == 'caption':
+                            block['wholeCaption'] = (len(segments)==1 and value.strip()==text and
+                                all(node.tag in (W+'pPr', W+'r') for node in p) and
+                                all(node.tag in (W+'rPr', W+'t') for run in p.findall(W+'r') for node in run))
                         self.slots[key] = (part, segment)
                     else:
                         image_key, (ext, digest) = self._image(part, segment)
@@ -376,7 +380,10 @@ class _Template:
                             self.warnings.add("非 PNG/JPEG 图片保留原件，需在 Word 中人工替换。")
                             continue
                         block.update(kind="image", role="image", text="", ext=ext, digest=digest)
-                        self.slots[key] = (part, (segment, image_key, _picture_frame(segment, self.warnings)))
+                        frame = _picture_frame(segment, self.warnings)
+                        if not frame or (frame[1] is not None and any(v != '0' for v in frame[1].attrib.values())):
+                            block['complexFrame'] = True
+                        self.slots[key] = (part, (segment, image_key, frame))
                         pictures.append(block)
                     if chapter is None or (part == MAIN and role == "heading" and chapter.get("paragraph") != number):
                         title = label
@@ -387,10 +394,14 @@ class _Template:
                     chapter["blocks"].append(block)
             for block in pictures:
                 i = block["paragraph"]
-                block["caption"] = next((descriptions[j][1] for j in (i, i+1, i-1)
-                                         if j in descriptions and descriptions[j][0] == "caption"), "")
-                block["note"] = next((descriptions[j][1] for j in (i, i+1, i+2)
-                                      if j in descriptions and NOTE.match(descriptions[j][1])), "")
+                captions = [j for j in (i,i+1,i-1) if j in descriptions and descriptions[j][0]=='caption']
+                notes = [j for j in (i,i+1,i+2) if j in descriptions and NOTE.match(descriptions[j][1])]
+                block['caption'] = descriptions[captions[0]][1] if captions else ''
+                block['note'] = descriptions[notes[0]][1] if notes else ''
+                if len(captions)==1 and len(notes)<=1:
+                    block['captionAt'] = captions[0]
+                    if notes:
+                        block['noteAt'] = notes[0]
             if part == MAIN:
                 if not self.chapters:
                     raise ValueError("文档中没有可编辑的正文或 PNG/JPEG 图片。")

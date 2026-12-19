@@ -6,6 +6,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
   <title>研序 · 长报告工作台</title>
   <link rel="stylesheet" href="style.css">
+  <script src="pairs.js" defer></script>
+  <script src="templates.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -32,8 +34,12 @@
         </aside>
         <section class="setup scroll">
           <form id="create">
-            <h1>新建报告</h1>
-            <p>用历史 Word 保留样式和章节，从本次项目资料中查找数据与配图。</p>
+            <div class="line setupHead">
+              <h1>新建报告</h1>
+              <button id="learnTemplate" type="button" class="push">学习模板</button>
+            </div>
+            <p>可以直接参考一份 Word，也可用同类项目的历史报告学习共用模板。</p>
+            <label id="blueprintPick" hidden>版式来源<select id="blueprint"></select></label>
             <div class="fields">
               <label>实验室
                 <select id="lab"><option>MS</option><option>DMPK</option></select>
@@ -41,12 +47,13 @@
               <label>报告名称
                 <input id="name" type="text" autocomplete="off" maxlength="80" placeholder="填写课题或报告名称" required>
               </label>
-              <label>课题类型（选填）
+              <label>课题类型
                 <input id="topic" type="text" autocomplete="off" maxlength="60" placeholder="例如单次给药分析">
               </label>
             </div>
-            <small>填写课题类型后，可复用同一实验室、同一课题类型已获批的分析规则。留空则仅用于本报告。</small>
-            <label class="drop">
+            <small id="scopeHint">填写课题类型后，可复用同一实验室、同一课题类型已发布的取数和分析规则。留空则仅用于本报告。</small>
+            <small id="blueprintHint" hidden></small>
+            <label class="drop" id="uploadTemplate">
               <strong>参考报告</strong>
               <span>选择一份 .docx 文件，作为排版和内容比对依据。</span>
               <input id="template" type="file" accept=".docx" required>
@@ -83,6 +90,7 @@
                 <option value="pending">待生成</option>
                 <option value="draft">待审批</option>
                 <option value="flags">有提示</option>
+                <option value="samples">取数样本</option>
                 <option value="approved">已批准</option>
               </select>
             </div>

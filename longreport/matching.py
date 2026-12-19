@@ -5,6 +5,7 @@ import unicodedata
 
 PAIR = re.compile(r'^([^:：=\n]{1,70}?)(\s*[:：=]\s*)(.*)$')
 SLOT = re.compile(r'\{\{([^{}\n]+)\}\}')
+IDENTIFIER = re.compile(r'(编号|代号|标识|批号|\b(?:id|code|number|batch|no\.?))$', re.I)
 NUMBER = re.compile(r"^[<>≤≥]?\s*[-+]?\d+(?:[.,]\d+)?(?:[Ee][-+]?\d+)?\s*([a-zA-Zµμ%°·/^\d²³-]+)$")
 FIELD = re.compile(r'^(Cmax|Tmax|AUC.*?|t1/2|CL|Vd)(?:\s*[（(]([^()（）]+)[)）])?$', re.I)
 PARAMETER_HEADER = re.compile(r'(?:AUC(?:[_-]?\(?0[-–~_](?:t|∞|inf|\d+h?)\)?|inf|last)?|t1/2)'
@@ -105,8 +106,8 @@ def prepare(chapters):
         coords = defaultdict(list)
         notes = {}
         for b in chapter['blocks']:
-            if b.get('caption') and b.get('note'):
-                notes[b['part'], b['paragraph'] + 2, key(b['note'])] = key(b['caption'])
+            if b.get('caption') and b.get('noteAt'):
+                notes[b['part'], b['noteAt'], key(b['note'])] = key(b['caption'])
             if 'table' in b and b['kind'] == 'text':
                 coords[b['part'], b['table'], b['row'], b['col']].append(b['text'])
         for b in chapter['blocks']:
@@ -130,7 +131,7 @@ def prepare(chapters):
             elif pair and b['role'] != 'caption':
                 b['prefix'] = pair[1] + pair[2]
                 b['path'] = ['field', key(pair[1])]
-                b['expected'] = unit(pair[3])
+                b['expected'] = '' if IDENTIFIER.search(key(pair[1])) else unit(pair[3])
                 checks.record(pair[1], pair[3])
             elif b.get('row') == 1 and PARAMETER_HEADER.fullmatch(key(text)):
                 pass

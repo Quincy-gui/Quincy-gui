@@ -40,7 +40,8 @@ def suggest(chapter, index, llm):
     tasks = {}
     # Limit by both slot count and excerpt length. Never send the whole report or previous values.
     for b in chapter['blocks']:
-        if b['mode'] != 'missing' or b['path'][:1] != ['field'] or b.get('expected') or b.get('candidates'):
+        if ('mapping' in b or b.get('templateHint') or b['mode'] != 'missing' or b['path'][:1] != ['field']
+                or b.get('expected') or b.get('candidates')):
             continue
         label = b['path'][1]
         options = {}

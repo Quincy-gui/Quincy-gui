@@ -2,12 +2,15 @@
 *
 !/.gitignore
 !/README.md
+!/AGENTS.md
 !/config.example.json
 /config.local.json
 !/start-longreport.ps1
 !/longreport/
 !/longreport/*.py
 !/longreport/app.js
+!/longreport/templates.js
+!/longreport/pairs.js
 !/longreport/index.html
 !/longreport/style.css
 !/longreport/requirements.txt

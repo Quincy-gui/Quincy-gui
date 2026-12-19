@@ -337,7 +337,7 @@ def _pdf(raw):
         raise ValueError('PDF 文件损坏、已加密或页面不可读，请检查原文件。') from exc
 
 
-def _pages(doc, warnings):
+def _pages(doc, warnings, *, fingerprint_pages=False):
     if doc.get_formtype():
         warnings.append('PDF 含交互表单，请核对填入值并提供已展平的 PDF。')
     found_images = False
@@ -349,7 +349,11 @@ def _pages(doc, warnings):
                 yield dict(kind='text', location=location, text=text)
             else:
                 warnings.append(f'{location} 未发现文字层，可能是扫描件，请人工复核原页。')
-            yield _image_item(location, text, f'page:{number}', review=not text)
+            descriptor = _image_item(location, text, f'page:{number}', review=not text)
+            if fingerprint_pages and descriptor['caption']:
+                # Historical pairing only. Hash one titled page at a time, never persist pixels.
+                descriptor['digest'] = sha256(_page_png(page)).hexdigest()
+            yield descriptor
             for index, obj in enumerate(page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]), 1):
                 found_images = True
                 width, height = obj.get_px_size()
@@ -380,20 +384,25 @@ def _render(doc, number, figure=None):
                     image.save(out, format='PNG', compress_level=3)
                 return out.getvalue()
             raise ValueError('PDF 局部图编号越界。')
-        # 216 dpi for ordinary pages. Bound allocation for unusual paper sizes.
-        width, height = page.get_size()
-        if not (0 < width <= 14400 and 0 < height <= 14400):
-            raise ValueError('PDF 页面尺寸异常。')
-        scale = min(3, math.sqrt(18_000_000 / (width * height)))
-        with closing(page.render(scale=scale, draw_annots=True)) as bitmap, bitmap.to_pil() as image:
-            image.save(out, format='PNG', dpi=(72*scale, 72*scale), compress_level=3)
-        return out.getvalue()
+        return _page_png(page)
+
+
+def _page_png(page):
+    # 216 dpi for ordinary pages. Bound allocation for unusual paper sizes.
+    width, height = page.get_size()
+    if not (0 < width <= 14400 and 0 < height <= 14400):
+        raise ValueError('PDF 页面尺寸异常。')
+    scale = min(3, math.sqrt(18_000_000 / (width * height)))
+    out = BytesIO()
+    with closing(page.render(scale=scale, draw_annots=True)) as bitmap, bitmap.to_pil() as image:
+        image.save(out, format='PNG', dpi=(72*scale, 72*scale), compress_level=3)
+    return out.getvalue()
 
 
 _SCANNERS = {'.docx': _word, '.pptx': _slides, '.xlsx': _excel, '.pdf': _pages}
 
 
-def scan(name: str, raw: bytes) -> dict:
+def scan(name: str, raw: bytes, *, fingerprint_pages=False) -> dict:
     """Index text and picture references. The caller retains the immutable source bytes."""
     ext = posixpath.splitext(name)[1].lower()
     if not raw or ext not in _SCANNERS:
@@ -401,7 +410,9 @@ def scan(name: str, raw: bytes) -> dict:
     items, warnings = [], []
     size = 0
     with (_pdf(raw) if ext == '.pdf' else _office(raw)) as source:
-        for item in _SCANNERS[ext](source, warnings):
+        entries = (_pages(source, warnings, fingerprint_pages=True) if ext == '.pdf' and fingerprint_pages
+                   else _SCANNERS[ext](source, warnings))
+        for item in entries:
             size += len(item['text'])
             if len(items) >= 100000 or size > 16 * _MIB:
                 raise ValueError('可检索内容过多，请按章节或工作表拆分资料。')
@@ -413,23 +424,36 @@ def scan(name: str, raw: bytes) -> dict:
 
 def read_image(name: str, raw: bytes, asset: str) -> bytes:
     """Read one embedded image or rasterize one complete PDF page on demand."""
+    if not isinstance(asset, str):
+        raise ValueError('图片标识无效。')
+    return read_images(name, raw, [asset])[asset]
+
+
+def read_images(name, raw, assets):
+    """Open a source once per export and decode each selected asset only once."""
     ext = posixpath.splitext(name)[1].lower()
-    if not isinstance(asset, str) or not raw:
+    if not raw:
         raise ValueError('图片标识无效。')
-    match = re.fullmatch(r'figure:([1-9][0-9]{0,4}):([1-9][0-9]{0,4})', asset)
-    if ext == '.pdf' and match:
+    result = {}
+    if ext == '.pdf':
         with _pdf(raw) as doc:
-            return _render(doc, int(match[1]), int(match[2]))
-    match = re.fullmatch(r'(page|media):([1-9][0-9]{0,4})', asset)
-    if not match:
-        raise ValueError('图片标识无效。')
-    index = int(match[2])
-    if ext == '.pdf' and match[1] == 'page':
-        with _pdf(raw) as doc:
-            return _render(doc, index)
-    if ext in ('.docx', '.pptx') and match[1] == 'media':
+            for asset in dict.fromkeys(assets):
+                page = re.fullmatch(r'page:([1-9][0-9]{0,4})', asset)
+                figure = re.fullmatch(r'figure:([1-9][0-9]{0,4}):([1-9][0-9]{0,4})', asset)
+                if page:
+                    result[asset] = _render(doc,int(page[1]))
+                elif figure:
+                    result[asset] = _render(doc,int(figure[1]),int(figure[2]))
+                else:
+                    raise ValueError('图片标识无效。')
+    elif ext in ('.docx', '.pptx'):
         with _office(raw) as book:
             paths = _media(book, 'word' if ext == '.docx' else 'ppt')
-            if index <= len(paths):
-                return _picture(book, paths[index-1])
-    raise ValueError('图片标识与原件不匹配。')
+            for asset in dict.fromkeys(assets):
+                match = re.fullmatch(r'media:([1-9][0-9]{0,4})', asset)
+                if not match or int(match[1]) > len(paths):
+                    raise ValueError('图片标识与原件不匹配。')
+                result[asset] = _picture(book, paths[int(match[1])-1])
+    else:
+        raise ValueError('图片标识与原件不匹配。')
+    return result
